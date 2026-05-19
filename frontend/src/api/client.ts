@@ -128,6 +128,18 @@ export async function clearExamPdfs(examId: string): Promise<{ deleted: number }
   return data;
 }
 
+export async function clearExamGrades(examId: string): Promise<{ deleted_runs: number }> {
+  const { data } = await api.delete<{ deleted_runs: number }>(
+    `/api/v1/exams/${examId}/grades`,
+  );
+  return data;
+}
+
+export async function deleteExam(examId: string): Promise<{ deleted: string }> {
+  const { data } = await api.delete<{ deleted: string }>(`/api/v1/exams/${examId}`);
+  return data;
+}
+
 export async function uploadExamPdfs(examId: string, files: File[]): Promise<UploadSummary> {
   const form = new FormData();
   for (const f of files) form.append("files", f);
@@ -222,5 +234,97 @@ export async function triggerGrading(examId: string): Promise<GradeSummary> {
     null,
     { timeout: 10 * 60 * 1000 }, // 10 minutes — grading can be slow
   );
+  return data;
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// TA review
+// ──────────────────────────────────────────────────────────────────────
+
+export type ReviewAction = "APPROVE" | "OVERRIDE" | "FLAG";
+
+export interface Review {
+  id: string;
+  student_grade_id: string;
+  question_id: string;
+  reviewed_by_id: string;
+  reviewed_by_email: string;
+  action: ReviewAction;
+  override_score: number | null;
+  comment: string | null;
+  created_at: string;
+}
+
+export interface PlagiarismPartner {
+  student_id: string;
+  score: number;
+}
+
+export interface ReviewQueueItem {
+  grade_id: string;
+  student_id: string;
+  question_id: string;
+  ai_score: number;
+  max_marks: number;
+  ai_verified: boolean;
+  ai_summary: string;
+  ai_flags: string[];
+  ai_criteria: CriterionResult[];
+  pdf_id: string | null;
+  pdf_filename: string | null;
+  pdf_page: number | null;
+  review: Review | null;
+  plagiarism_partners: PlagiarismPartner[];
+}
+
+export interface ReviewIn {
+  question_id: string;
+  action: ReviewAction;
+  override_score?: number | null;
+  comment?: string | null;
+}
+
+export async function getReviewQueue(examId: string): Promise<ReviewQueueItem[]> {
+  const { data } = await api.get<ReviewQueueItem[]>(
+    `/api/v1/exams/${examId}/review/queue`,
+  );
+  return data;
+}
+
+export async function submitReview(gradeId: string, body: ReviewIn): Promise<Review> {
+  const { data } = await api.post<Review>(`/api/v1/grades/${gradeId}/review`, body);
+  return data;
+}
+
+export function pdfFileUrl(examId: string, pdfId: string): string {
+  // Used by <iframe>. Token must be on the URL since iframes can't set headers;
+  // we use a short-lived signed query token below if needed. For now the PDF
+  // endpoint authenticates via the standard cookie/bearer flow — embed via
+  // fetch + object URL in components that need it.
+  return `${api.defaults.baseURL}/api/v1/exams/${examId}/pdfs/${pdfId}/file`;
+}
+
+export async function fetchPdfBlobUrl(examId: string, pdfId: string): Promise<string> {
+  const resp = await api.get(`/api/v1/exams/${examId}/pdfs/${pdfId}/file`, {
+    responseType: "blob",
+  });
+  return URL.createObjectURL(resp.data as Blob);
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// Plagiarism
+// ──────────────────────────────────────────────────────────────────────
+
+export interface PlagiarismPair {
+  id: string;
+  question_id: string;
+  student_a: string;
+  student_b: string;
+  score: number;
+  created_at: string;
+}
+
+export async function listPlagiarism(examId: string): Promise<PlagiarismPair[]> {
+  const { data } = await api.get<PlagiarismPair[]>(`/api/v1/exams/${examId}/plagiarism`);
   return data;
 }

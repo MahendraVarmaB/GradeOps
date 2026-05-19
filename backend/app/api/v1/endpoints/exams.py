@@ -18,6 +18,7 @@ from app.core.config import get_settings
 from app.db.session import get_db
 from app.models.exam import Exam, ExamPdf
 from app.models.grading import GradingRun, RunStatus, StudentGrade
+from app.models.plagiarism import PlagiarismPair
 from app.models.user import Role, User
 from app.schemas.exam import (
     ExamCreate,
@@ -27,27 +28,30 @@ from app.schemas.exam import (
     PdfUploadSummary,
 )
 from app.schemas.grading import GradeSummary, GradingRunOut, StudentGradeOut
+from app.schemas.plagiarism import PlagiarismPairOut
+from app.services.demo_grading import synthesize_demo_grades
 from app.services.grading import run_grading_pipeline
+from app.services.plagiarism import compute_pairs_from_text, synthesize_pairs
+from app.services.storage import delete_pdf, get_storage, pdf_key
 
 log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/exams", tags=["exams"])
 
-# Matches "STU001_Q1.pdf" → ("STU001", "Q1"). Mirrors gradeops/rubric_engine/pdf_ocr.parse_filename.
-_FILENAME_RE = re.compile(r"^(?P<sid>[A-Za-z0-9-]+)_(?P<qid>Q[A-Za-z0-9-]+)\.pdf$", re.IGNORECASE)
+# Accepts:
+#   STU001.pdf            → ("STU001", None)   — per-student (all questions in one file)
+#   STU001_Q1.pdf         → ("STU001", "Q1")   — per-question (legacy)
+_FILENAME_RE = re.compile(
+    r"^(?P<sid>[A-Za-z0-9-]+)(?:_(?P<qid>Q[A-Za-z0-9-]+))?\.pdf$",
+    re.IGNORECASE,
+)
 
 
-def _parse_filename(name: str) -> tuple[str, str] | None:
+def _parse_filename(name: str) -> tuple[str, str | None] | None:
     m = _FILENAME_RE.match(Path(name).name)
     if not m:
         return None
     return m.group("sid"), m.group("qid")
-
-
-def _storage_dir(exam_id: uuid.UUID) -> Path:
-    root = Path(get_settings().STORAGE_ROOT) / "exams" / str(exam_id)
-    root.mkdir(parents=True, exist_ok=True)
-    return root
 
 
 async def _exam_or_404(db: AsyncSession, exam_id: uuid.UUID) -> Exam:
@@ -174,7 +178,7 @@ async def upload_pdfs(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> PdfUploadSummary:
     exam = await _exam_or_404(db, exam_id)
-    target_dir = _storage_dir(exam.id)
+    storage = get_storage()
 
     uploaded: list[ExamPdf] = []
     rejected: list[dict[str, str]] = []
@@ -192,8 +196,8 @@ async def upload_pdfs(
 
         content = await upload.read()
         pdf_id = uuid.uuid4()
-        on_disk = target_dir / f"{pdf_id}.pdf"
-        on_disk.write_bytes(content)
+        key = pdf_key(exam.id, pdf_id)
+        storage.put(key, content)
 
         row = ExamPdf(
             id=pdf_id,
@@ -202,7 +206,7 @@ async def upload_pdfs(
             filename=upload.filename,
             student_id=student_id,
             question_id=question_id,
-            file_path=str(on_disk),
+            file_path=key,
             size_bytes=len(content),
         )
         db.add(row)
@@ -247,14 +251,57 @@ async def clear_pdfs(
     ).scalars().all()
     deleted = 0
     for row in rows:
-        try:
-            Path(row.file_path).unlink(missing_ok=True)
-        except OSError as exc:
-            log.warning("could not delete %s: %s", row.file_path, exc)
+        delete_pdf(row.file_path)
         await db.delete(row)
         deleted += 1
     await db.commit()
     return {"deleted": deleted}
+
+
+@router.delete("/{exam_id}/grades", status_code=status.HTTP_200_OK)
+async def clear_grades(
+    exam_id: uuid.UUID,
+    _: Annotated[User, Depends(require_role(Role.INSTRUCTOR))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, int]:
+    """Delete every grading run for this exam.
+
+    Cascades through student_grades → grade_reviews and plagiarism_pairs (all
+    have ON DELETE CASCADE on their run/grade FKs). PDFs and the exam itself
+    are kept intact so a fresh grading run can be started.
+    """
+    await _exam_or_404(db, exam_id)
+    runs = (
+        await db.execute(select(GradingRun).where(GradingRun.exam_fk == exam_id))
+    ).scalars().all()
+    deleted = 0
+    for run in runs:
+        await db.delete(run)
+        deleted += 1
+    await db.commit()
+    return {"deleted_runs": deleted}
+
+
+@router.delete("/{exam_id}", status_code=status.HTTP_200_OK)
+async def delete_exam(
+    exam_id: uuid.UUID,
+    _: Annotated[User, Depends(require_role(Role.INSTRUCTOR))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, str]:
+    """Delete an exam and everything it owns.
+
+    Cascades through every dependent table (exam_pdfs, grading_runs,
+    student_grades, grade_reviews, plagiarism_pairs). Also removes the exam's
+    PDF directory from disk.
+    """
+    exam = await _exam_or_404(db, exam_id)
+
+    # Remove PDF objects from storage before nuking the DB rows.
+    get_storage().delete_prefix(f"exams/{exam.id}")
+
+    await db.delete(exam)
+    await db.commit()
+    return {"deleted": str(exam_id)}
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -316,7 +363,9 @@ async def grade_exam_route(
     and returns a summary. Synchronous — the request blocks until grading
     completes. For large exams, expect minutes.
     """
-    if not os.environ.get("GEMINI_API_KEY"):
+    settings = get_settings()
+
+    if not settings.DEMO_MODE and not os.environ.get("GEMINI_API_KEY"):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="GEMINI_API_KEY is not configured on the backend.",
@@ -325,7 +374,7 @@ async def grade_exam_route(
     exam = await _exam_or_404(db, exam_id)
     pdfs_stmt = select(ExamPdf).where(ExamPdf.exam_fk == exam_id)
     pdfs = list((await db.execute(pdfs_stmt)).scalars().all())
-    if not pdfs:
+    if not pdfs and not settings.DEMO_MODE:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No PDFs uploaded for this exam yet.",
@@ -340,8 +389,12 @@ async def grade_exam_route(
     await db.commit()
     await db.refresh(run)
 
+    extractions: list[dict] = []
     try:
-        payloads, stats = await run_grading_pipeline(exam, pdfs)
+        if settings.DEMO_MODE:
+            payloads, stats = await synthesize_demo_grades(exam, pdfs)
+        else:
+            payloads, stats, extractions = await run_grading_pipeline(exam, pdfs)
     except Exception as exc:  # noqa: BLE001
         log.exception("grading pipeline failed for exam %s", exam_id)
         run.status = RunStatus.FAILED
@@ -366,6 +419,32 @@ async def grade_exam_route(
                 verified=verified,
                 flags=payload.get("flags", []) or [],
                 payload=payload,
+            )
+        )
+
+    # Real similarity over OCR-extracted text when available; synthetic pairs
+    # only when there's no extracted text (DEMO_MODE, or every OCR call failed).
+    if extractions:
+        pair_dicts = compute_pairs_from_text(extractions)
+    else:
+        pair_dicts = synthesize_pairs(
+            [str(p.get("student_id", "")) for p in payloads],
+            [
+                str(q.get("question_id", ""))
+                for p in payloads
+                for q in (p.get("question_grades") or [])
+            ],
+        )
+
+    for pair in pair_dicts:
+        db.add(
+            PlagiarismPair(
+                exam_fk=exam.id,
+                run_fk=run.id,
+                question_id=pair["question_id"],
+                student_a=pair["student_a"],
+                student_b=pair["student_b"],
+                score=pair["score"],
             )
         )
 
@@ -404,3 +483,31 @@ async def list_runs(
     )
     rows = (await db.execute(stmt)).scalars().all()
     return [GradingRunOut.model_validate(r) for r in rows]
+
+
+@router.get("/{exam_id}/plagiarism", response_model=list[PlagiarismPairOut])
+async def list_plagiarism(
+    exam_id: uuid.UUID,
+    _: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> list[PlagiarismPairOut]:
+    """Suspicious pairs from the latest grading run, highest score first."""
+    await _exam_or_404(db, exam_id)
+    latest_run = (
+        await db.execute(
+            select(GradingRun)
+            .where(GradingRun.exam_fk == exam_id)
+            .order_by(GradingRun.started_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if latest_run is None:
+        return []
+    rows = (
+        await db.execute(
+            select(PlagiarismPair)
+            .where(PlagiarismPair.run_fk == latest_run.id)
+            .order_by(PlagiarismPair.score.desc())
+        )
+    ).scalars().all()
+    return [PlagiarismPairOut.model_validate(r) for r in rows]

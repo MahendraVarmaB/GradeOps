@@ -6,6 +6,7 @@ import { HomePage } from "@/pages/HomePage";
 import { ExamsPage } from "@/pages/ExamsPage";
 import { CreateExamPage } from "@/pages/CreateExamPage";
 import { ExamDetailPage } from "@/pages/ExamDetailPage";
+import { ReviewPage } from "@/pages/ReviewPage";
 
 export function App() {
   return (
@@ -42,6 +43,14 @@ export function App() {
             element={
               <PrivateRoute>
                 <ExamDetailPage />
+              </PrivateRoute>
+            }
+          />
+          <Route
+            path="/exams/:examId/review"
+            element={
+              <PrivateRoute>
+                <ReviewPage />
               </PrivateRoute>
             }
           />

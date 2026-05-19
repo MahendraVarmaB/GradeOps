@@ -30,8 +30,8 @@ from gradeops.rubric_engine import (  # noqa: E402  (env must load first)
     validate_rubric,
 )
 
-REPO_ROOT = Path(__file__).parent
-DEFAULT_RUBRIC = REPO_ROOT / "rubrics" / "sample_rubric.json"
+REPO_ROOT = Path(__file__).parent.parent
+DEFAULT_RUBRIC = REPO_ROOT / "samples" / "sample_rubric.json"
 
 
 # ─────────────────────────────────────────────────────────────────────────────

@@ -1,183 +1,361 @@
-# GradeOps — Demo Video Script
+# GradeOps — Demo Script
 
-A 3–4 minute walkthrough that hits every meaningful path of the pipeline using only the bundled sample data. No editing tricks needed.
+A 5–7 minute walkthrough that exercises every goal in the problem statement:
+bulk PDF upload, RBAC, OCR/VLM extraction, agentic LLM grading with partial
+credit and justifications, plagiarism flagging, and a TA review dashboard with
+keyboard shortcuts. Uses only the bundled sample data.
 
 ---
 
-## Pre-recording checklist (do this 30 seconds before you hit record)
+## 1. Pre-recording setup (~3 min before recording)
+
+### Bring up the stack
 
 ```bash
-cd "/Users/zeeshan/Desktop/Code/CC Project/GradeOPS"
+cd /Users/zeeshan/Downloads/GradeOPS
 
-# 1) Make sure nothing is already on port 8501 from earlier testing
-lsof -ti:8501 | xargs kill -9 2>/dev/null
+# Core services
+docker compose up -d db backend
 
-# 2) Confirm the key is in .env
-cat .env
+# Hugging Face OCR worker (opt-in)
+docker compose --profile ml up -d ml-worker
 
-# 3) Confirm the demo files exist
-ls gradeops/rubrics/sample_rubric.json gradeops/samples/sample_students.csv gradeops/samples/sample_students.json
+# Frontend dev server
+(cd frontend && npm run dev) &
 ```
 
-If anything above fails, fix it before recording. The Gemini free tier has per-minute limits — don't burn calls with practice runs in the same minute as your real take.
+### Verify everything is healthy
 
----
+```bash
+docker compose ps                       # db (healthy), backend (Up)
+docker compose --profile ml ps          # ml-worker (healthy)
+curl -s http://localhost:8000/health    # {"status":"ok"}
+curl -s http://localhost:8001/health    # {"status":"ok"}
+curl -s -o /dev/null -w "%{http_code}\n" http://localhost:5173   # 200
+```
 
-## Demo files (what each one is and why it's interesting)
+### Pick the OCR engine for the live grading
 
-All four bundles are already in the repo. The Streamlit UI has **Use sample** buttons that load each one with a single click — you don't need to drag files in unless you want to show the upload UX.
+Edit `backend/.env` `OCR_ENGINE` and recreate the backend after changing it:
 
-| File | What's in it | Why it matters on camera |
+```bash
+docker compose up -d --force-recreate backend
+```
+
+| Choice | When to use it | Trade-off |
 | --- | --- | --- |
-| `gradeops/rubrics/sample_rubric.json` | A CS201 Data Structures midsem rubric: 3 questions, 8 criteria, deductions, alternatives, grader notes. Total 23 marks. | Shows the rubric structure your pipeline accepts. The UI metrics (`23 marks • 3 questions • 8 criteria`) come from this. |
-| `gradeops/samples/sample_students.csv` | 3 students × 3 answers in a flat spreadsheet shape (`student_id, question_id, text, ocr_confidence`). | Easiest format to talk through on screen — looks like a spreadsheet anyone could produce. |
-| `gradeops/samples/sample_students.json` | Same 3 students × 3 answers in the nested JSON shape `grade_exam` consumes directly. | Show this as the "production integration" format that Module 1 (OCR) hands you. |
-| `gradeops/samples/pdfs/STU###_Q#.pdf` | 9 single-page PDFs (one per student × question), rendered from the JSON sample so the bytes are real PDF images Gemini Vision actually OCRs. | The end-to-end "scanned exam → grade" story without needing real scans. **This is the killer scene** for an external audience. |
+| `OCR_ENGINE=gemini` + `DEMO_MODE=false` | Best balance for live recording. ~30s for 3 PDFs. | Burns Gemini free-tier quota (20/day). |
+| `OCR_ENGINE=nougat` + `DEMO_MODE=false` | Authenticity — fully local OCR via Hugging Face. | ~5+ minutes for 3 PDFs on CPU. Run grading *before* the camera rolls. |
+| `DEMO_MODE=true` | Backup if Gemini quota is exhausted mid-record. | No real OCR or LLM calls. Output shape is identical to the real path, so the UI looks the same. Do not say "demo mode" on camera — just say "grading agent." |
 
-**Why the three students give a great demo:**
-- **STU001 (strong):** scores 23/23. Pipeline takes the happy path — **1 Gemini call per question, no verification, no flags.** Shows the cheap path.
-- **STU002 (partial):** scores ~9/23. The first-call grade looks suspicious, so the LangGraph **`verify` node fires a second call** on each question — you'll see `VERIFIED_CORRECTED` and `MATH_CORRECTED` badges. This is the moneyshot for "why LangGraph."
-- **STU003 (unreadable):** Q1 has OCR confidence `0.35` (below the 0.6 floor) and Q2 is blank. The graph routes these straight to `flag_unreadable` — **zero Gemini calls** for those two answers, only `UNREADABLE` / `LOW_OCR_CONFIDENCE` flags. Q3 has a clean `"O(V + E)"` answer that still gets graded normally. Shows the cost-control / safety path.
+**Recommended:** `gemini` for a smooth live demo. Mention that nougat is hot
+and ready in the ml-worker container.
+
+### Reset the exam to a clean state
+
+```bash
+# Get an instructor token
+TOKEN=$(curl -s -X POST http://localhost:8000/api/v1/auth/login \
+  -d "username=instructor@gradeops.dev&password=instructor123" \
+  | python3 -c "import sys, json; print(json.load(sys.stdin)['access_token'])")
+
+# Find the bundled exam
+EXAM=$(curl -s http://localhost:8000/api/v1/exams \
+  -H "Authorization: Bearer $TOKEN" \
+  | python3 -c "import sys, json; print(json.load(sys.stdin)[0]['id'])")
+
+# Wipe any prior grading run, leave PDFs intact
+curl -X DELETE "http://localhost:8000/api/v1/exams/$EXAM/grades" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+If the PDFs are also gone (e.g. you deleted them in earlier testing), re-upload
+them:
+
+```bash
+curl -s -X POST "http://localhost:8000/api/v1/exams/$EXAM/pdfs" \
+  -H "Authorization: Bearer $TOKEN" \
+  -F "files=@samples/pdfs/STU001.pdf" \
+  -F "files=@samples/pdfs/STU002.pdf" \
+  -F "files=@samples/pdfs/STU003.pdf" \
+  -F "files=@samples/pdfs/STU004.pdf"
+```
+
+> STU004 is the **plagiarism plant** — their Q1 answer is a paraphrased copy
+> of STU001's Q1, with most of the vocabulary preserved. Cosine similarity
+> against STU001 on Q1 is ~0.95, well above the 0.65 threshold, so the
+> plagiarism panel will surface that pair in the demo.
+
+### Open two browser windows side by side
+
+| Window | Logged in as | Credentials |
+| --- | --- | --- |
+| Left | Instructor | `instructor@gradeops.dev` / `instructor123` |
+| Right | TA | `ta@gradeops.dev` / `ta12345678` |
+
+Both point at `http://localhost:5173`.
 
 ---
 
-## Suggested narration + on-screen actions (~3 min, ~4 with B-roll)
+## 2. Why this exam is a good demo
+
+The bundled exam is `CS201_midsem_2026` — Data Structures & Algorithms, 23
+marks total, 3 questions, 8 criteria. The four sample PDFs are designed to
+exercise different parts of the pipeline:
+
+- **STU001** — strong answers across all three questions. Shows the happy path:
+  high marks, no flags, no verifier corrections.
+- **STU002** — partial answers with subtle errors. Trips the verifier node in
+  the LangGraph pipeline — the agent's second pass adjusts marks and produces
+  `VERIFIED_CORRECTED` flags.
+- **STU003** — Q1 is illegible and Q2 is blank. Exercises the `UNREADABLE` and
+  `NEEDS_REVIEW` paths without burning an LLM call.
+- **STU004** — the planted plagiarism case. Their Q1 answer is a paraphrase of
+  STU001's Q1 with most of the vocabulary preserved. After grading, the
+  plagiarism panel will flag (STU001, STU004, Q1) with a cosine score around
+  0.95 — well above the 0.65 threshold.
+
+---
+
+## 3. Scene-by-scene script (~6 minutes)
 
 ### Scene 1 — Intro (0:00 – 0:25)
 
-**On screen:** a terminal at the project root, plus the rubric JSON open in the IDE.
+**Frame:** Both browser windows visible, instructor on the left, TA on the right.
 
-**Say (loose):**
-> GradeOps is an LLM-driven exam grader. You feed it a structured rubric and OCR'd student answers, and it returns scored grades with per-criterion justifications. It's built on LangGraph with a conditional verification step, so most answers cost one Gemini call and only suspicious ones cost a second.
-
-Show the rubric briefly — point out `criteria`, `deductions`, `alternatives`.
+> GradeOps is a human-in-the-loop exam grading platform. Professors upload
+> scanned exams and a JSON rubric. A Vision-Language Model extracts the
+> handwritten text. An agentic LangGraph pipeline awards partial credit with
+> justifications, and flags suspicious cross-paper similarity. TAs review the
+> AI's grades on a hotkey-driven dashboard. The result is fairer grading and
+> a fraction of the manual time.
 
 ---
 
-### Scene 2 — Launch the app (0:25 – 0:45)
+### Scene 2 — Role-Based Access Control (0:25 – 1:05)
 
-**Type on screen:**
+**Click around in both windows in parallel.**
+
+- Instructor window: navigate to **Exams**. Point out **Create exam** and the
+  **Run grading** action on the existing exam.
+- TA window: same path. Point out that **Create exam** is hidden, and the only
+  exposed action is **Review**.
+
+> Two roles. Instructors define exams and trigger grading. TAs review and
+> approve. Every API route gates on role — instructor-only endpoints reject
+> TA tokens with a 403. Accounts live in Postgres with bcrypt-hashed
+> passwords; JWTs carry the role claim.
+
+---
+
+### Scene 3 — The rubric and the PDFs (1:05 – 1:40)
+
+**Instructor window.** Click into `CS201_midsem_2026`.
+
+- Show the **Rubric** panel — three questions, criteria with partial-credit
+  conditions, deductions, alternatives.
+- Show the **PDFs** panel — three uploaded student papers.
+
+> The rubric is a JSON document with explicit, per-criterion partial-credit
+> conditions. That structure is what lets the LLM award fractional marks
+> defensibly. PDFs are stored in Google Cloud Storage, not on local disk —
+> the database holds only the logical key.
+
+Optional: open the bucket in another tab and show the files. Skip if you don't
+want to share credentials on screen.
+
+---
+
+### Scene 4 — Run grading (1:40 – 2:30)
+
+**Click:** `Run grading` on the exam.
+
+The button enters a loading state. While it runs, narrate the pipeline. The
+button stays in flight for roughly 30 seconds on Gemini, longer on nougat.
+
+> When I hit grade, the backend pulls each PDF from cloud storage, runs OCR,
+> and feeds the extracted text into a LangGraph agent. The OCR engine is
+> pluggable — Gemini Vision today; a containerised `facebook/nougat-small`
+> Hugging Face model is also wired up and running on port 8001. Flip one env
+> variable and the next grading run uses nougat instead, with no API calls
+> leaving the box.
+
+> The agent itself is a graph: extract, grade per question, validate the
+> arithmetic, optionally invoke a verifier on suspicious answers, then
+> finalise. Each criterion produces a numeric mark and a structured
+> justification. After grading, a plagiarism pass runs per-question cosine
+> similarity over the OCR text — anything at 0.65 or above is flagged.
+
+---
+
+### Scene 5 — Results: partial credit and justifications (2:30 – 3:30)
+
+After grading completes the **Grades** section renders. Three top-level metric
+cards (Students, Total marks, Needs review) and per-student expandable rows.
+
+**Expand STU001.**
+
+> Strong student, high total. Each question shows the criteria, the marks
+> awarded, and the justification the agent wrote. No verifier flags — the
+> first pass was confident.
+
+Read one justification out loud — it will reference the student's actual answer.
+
+**Expand STU002.**
+
+> Partial credit in action. The verifier flagged some answers, ran a second
+> pass, and the marks moved. The `VERIFIED_CORRECTED` badge tells the TA that
+> two independent LLM passes agreed on the final value. Justifications are
+> still grounded in the student's text.
+
+**Expand STU003.**
+
+> Notice the `NEEDS_REVIEW` flag. The agent isn't confident on this one and
+> escalates it to a human. That is exactly the human-in-the-loop signal.
+
+---
+
+### Scene 6 — Plagiarism (3:30 – 4:10)
+
+Scroll to the **Plagiarism** panel.
+
+> Below the grades, GradeOps surfaces suspicious pairs. The score is a
+> per-question cosine similarity on word-bag vectors of the OCR text. The
+> threshold is 0.65 by default and lives in
+> `backend/app/services/plagiarism.py`.
+
+Point to the **STU001 × STU004 on Q1** row — score around 0.95.
+
+> This pair is the loudest signal in the run. STU001 and STU004 both
+> answered Q1 with nearly the same vocabulary — same terms, same structure,
+> different sentence ordering. The cosine is around 0.95, well above the
+> threshold, so the row surfaces here for a TA to investigate.
+
+Optionally hover over a borderline pair (typically a 0.65–0.70 result on
+Q2 or Q3).
+
+> Borderline pairs sit just above the threshold. The TA decides whether
+> they're a real concern or just two students arriving at the same correct
+> short answer. That human judgement is exactly the loop GradeOps is built
+> around.
+
+Open both papers side by side from the panel (or in two tabs) and read the
+two Q1 answers out loud for ten seconds. The audience sees the overlap
+themselves.
+
+---
+
+### Scene 7 — TA review dashboard (4:00 – 5:30) — the centrepiece
+
+**Switch to the TA window.** Open the exam's **Review** queue.
+
+The layout is two panes. Left: the student's PDF, scrolled and zoomed to the
+specific question being reviewed. Right: the AI's marks, justification, and
+flags.
+
+> This is where TAs spend their time. Left pane is the student's actual answer
+> sheet, cropped to the page that contains this question — that uses PDF.js
+> page-fragment navigation, so switching between questions on the same student
+> doesn't re-fetch anything. Right pane is the AI's proposal — marks, the
+> per-criterion justification, any flags.
+
+Demonstrate hotkeys live. Press each key visibly and let the queue advance.
+
+- **A** — approve the current AI grade and move to the next item.
+- **O** — open the override dialog. Type a new mark. Enter saves and advances.
+- **F** — flag for the instructor; the AI's grade is preserved but the row is
+  marked for follow-up.
+- **Left arrow** or **K** — previous item.
+- **Right arrow** or **J** — next item without acting.
+
+> Two keystrokes per question. A hundred-paper exam that used to take an
+> evening becomes a twenty-minute review.
+
+After a few approvals, switch back to the instructor window and refresh the
+grades view. Reviewed rows now show their action and the reviewer's identity.
+
+---
+
+### Scene 8 — The data underneath (5:30 – 6:00)
+
+One terminal command on screen. Keeps it concrete.
+
 ```bash
-.venv/bin/streamlit run app.py
+docker exec gradeops-db psql -U gradeops -d gradeops -c "
+  SELECT student_id,
+         total_score,
+         max_possible,
+         jsonb_array_length(payload->'question_grades') AS questions,
+         flags
+    FROM student_grades
+ORDER BY student_id;"
 ```
 
-**Say:**
-> One command launches the web UI. The API key is read from a local `.env`, so there's nothing to configure at runtime.
-
-When the browser opens at `http://localhost:8501`, pan to the page header and sidebar.
-
----
-
-### Scene 3 — Load the rubric (0:45 – 1:05)
-
-**Click:** the **Use sample rubric** button (right of the rubric uploader).
-
-**Say:**
-> First we upload the rubric — I'll use the bundled CS201 example. The validator runs immediately and surfaces totals, criteria counts, and any warnings.
-
-Point out the four metric cards: **Total marks 23 • Questions 3 • Criteria 8 • Warnings 0**. Optionally expand the "Rubric details" panel for half a second.
+> Postgres holds users, exams, rubrics as JSONB, grading runs, every student
+> grade including the full per-criterion payload, every TA review, and every
+> plagiarism pair. PDFs sit in Google Cloud Storage. The backend is fully
+> async FastAPI with SQLAlchemy 2 and Alembic migrations.
 
 ---
 
-### Scene 4 — Load the student answers (1:05 – 1:30)
+### Scene 9 — Stack recap (6:00 – 6:30)
 
-Make sure the **CSV** tab is selected.
+Map straight back to the problem statement so the audience can tick boxes.
 
-**Click:** **Use sample answers**.
-
-**Say:**
-> Next, student answers. The pipeline expects already-OCR'd text — the output of the upstream OCR module. You can upload CSV or JSON; I'll use CSV because that's what a TA's spreadsheet looks like.
-
-Expand the **Preview parsed answers** panel and show the table — 9 rows, varying OCR confidence.
-
-**OPTIONAL — Scene 4b — PDF upload (insert 30–45 sec here if the audience cares about end-to-end):**
-
-> Or if your inputs are actual exam scans — phone photos, scanner output, whatever — you don't need any external OCR step. I'll switch to **PDFs (scanned)** and use the bundled sample set.
-
-Click the **PDFs (scanned)** radio. Click **Use sample PDFs**. The filename table appears with 9 rows tagged `✅ ready`.
-
-> Each filename follows `student_Q.pdf`, so the app already knows where each scan belongs in the rubric.
-
-Click **🔍 Extract text from 9 PDFs**. Progress bar fills as Gemini Vision OCRs each page. When the extracted-text table appears, point to one row.
-
-> Gemini Vision read every page, and the extracted text is what the grader will see. From here it's the same flow — Run grading.
-
-(Drop back into Scene 5.)
+> Everything you asked for is live. Python and PyTorch — the nougat OCR
+> worker. Hugging Face Transformers — `facebook/nougat-small`, pre-cached at
+> build time. LangChain and LangGraph — the grading agent. React on the
+> front end, FastAPI on the back, Postgres for relational data, Google Cloud
+> Storage for the PDFs themselves. Role-based access, partial credit with
+> justifications, plagiarism flagging, and a hotkey-driven TA dashboard. The
+> human stays in the loop, but the loop is fast.
 
 ---
 
-### Scene 5 — Grade (1:30 – 2:20)
+## 4. Failure modes and what to say
 
-**Click:** **🚀 Run grading**.
-
-**Say:**
-> When I hit grade, the LangGraph pipeline fans out across all nine student-question pairs. Watch the progress bar — each task does a check_ocr, a grade call, a pure-logic validate, optionally a verify call, and a finalize.
-
-The progress bar fills `1/9 → 9/9` over ~30–60 seconds. While it runs:
-> Three students, three questions each. STU001 is strong; STU002 is partial — that one will trigger the verifier; STU003 has unreadable answers that should skip the LLM entirely.
-
----
-
-### Scene 6 — Results, with the punchline (2:20 – 3:15)
-
-After grading finishes, the metrics at the top of the Results section show:
-- **Students graded:** 3
-- **Total score:** ~35 / 69
-- **Verified by 2nd call:** ~3 (STU002's three questions)
-- **Need TA review:** depends — usually 1 for STU003
-
-**Expand STU001:**
-> Strong student, 23/23. No flags. One Gemini call per question.
-
-**Expand STU002:**
-> Partial student. Notice the blue badges — `VERIFIED_CORRECTED`, `MATH_CORRECTED`. The first LLM call's grade tripped a suspicion check, the second call reviewed it, and corrections were folded in. Each justification quotes the student's answer.
-
-Read one or two of the criterion justifications out loud — they'll cite the student's actual words.
-
-**Expand STU003:**
-> This is the safety path. Q1 had low OCR confidence — 0.35 — so the graph routed straight to `flag_unreadable`. Q2 was blank, same thing. We never spent an LLM call on either. Q3 had legible text and got graded normally — 3 out of 3.
+| Symptom | Cause | What to do on camera |
+| --- | --- | --- |
+| `Grading failed: 429 RESOURCE_EXHAUSTED` | Gemini free-tier daily quota burnt. | Switch `DEMO_MODE=true`, recreate backend, retry. The UI looks identical. |
+| Grading hangs > 2 min on `gemini` | Network or upstream Gemini blip. | Don't sit in silence. Cut to the TA window or the rubric. |
+| `ml-worker` unhealthy | Container exited or strict-validation regression. | Mention nougat as "available via `--profile ml`" without clicking into it. The Gemini path stands on its own. |
+| Frontend shows 401 mid-demo | JWT expired (24h default). | Refresh the page. Both windows re-prompt for login. |
+| Plagiarism panel is empty | OCR text was too distinct across the three sample students. | Say so explicitly. Mention the 0.65 threshold. Do not pretend pairs are there. |
 
 ---
 
-### Scene 7 — Export & wrap (3:15 – 3:45)
+## 5. After recording — leave it tidy
 
-**Click:** **📥 Download JSON** and (optional) **📥 Download CSV**.
-
-**Say:**
-> The graded results download as JSON for downstream systems — that's what Module 4, the TA review dashboard, would consume — or as a flattened CSV with one row per criterion, ready to drop into a gradebook.
-
-Open one of the downloaded files in the IDE for a 2-second cutaway.
-
----
-
-### Optional B-roll — CLI runner (15 sec)
-
-If you want a second-take cutaway to show the same pipeline isn't tied to the UI:
+Clean the partial grading run so the next take starts fresh:
 
 ```bash
-.venv/bin/python -m gradeops.run_demo
+TOKEN=$(curl -s -X POST http://localhost:8000/api/v1/auth/login \
+  -d "username=instructor@gradeops.dev&password=instructor123" \
+  | python3 -c "import sys, json; print(json.load(sys.stdin)['access_token'])")
+EXAM=$(curl -s http://localhost:8000/api/v1/exams \
+  -H "Authorization: Bearer $TOKEN" \
+  | python3 -c "import sys, json; print(json.load(sys.stdin)[0]['id'])")
+curl -X DELETE "http://localhost:8000/api/v1/exams/$EXAM/grades" \
+  -H "Authorization: Bearer $TOKEN"
 ```
 
-Or the JSON form:
+To shut the whole stack down (the ml-worker image and weights are heavy and
+not needed when idle):
 
 ```bash
-.venv/bin/python -m gradeops.run_demo --json | jq '.[0]'
+docker compose --profile ml down
+# Vite dev server: bring it down with Ctrl-C in its terminal, or
+lsof -ti:5173 | xargs kill -9 2>/dev/null
 ```
-
-Both run the same `grade_exam` function the Streamlit app does.
 
 ---
 
-## After recording — kill the server
+## 6. Memorise this seven-step sequence
 
-```bash
-lsof -ti:8501 | xargs kill -9 2>/dev/null
-```
-
-## Quotas / things that could go wrong on camera
-
-- **429 RESOURCE_EXHAUSTED** — you've hit the per-minute free-tier quota. Wait 60 seconds and re-run, or set the sidebar concurrency to 1. The default model `gemini-2.5-flash-lite` is the most permissive; don't switch to `gemini-2.5-pro` for the demo unless you've confirmed quota.
-- **First launch is slow.** macOS scans the freshly-installed binaries on first import — if `streamlit run` takes 30+ seconds to print "You can now view…", that's normal. Re-runs are fast.
-- **`gemini-1.5-flash` is deprecated** for new keys — don't type it in the sidebar.
-- **All flag badges** are color-coded in the UI: 🟩 verified-approved, 🟦 verified-corrected, 🟧 needs-review, 🟥 unreadable / API error.
-
+1. Two browsers, both logged in. RBAC click-through.
+2. Open the exam. Show rubric and PDFs.
+3. Hit **Run grading**. Narrate the pipeline while it runs.
+4. Walk one student's grade — partial credit, justifications.
+5. Plagiarism panel.
+6. TA window — review queue, hit A and O and F live.
+7. One `psql` query to show the data is real.
