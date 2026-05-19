@@ -1,0 +1,43 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: gradeops-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-gradeops}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gradeops_dev_pw}
+      POSTGRES_DB: ${POSTGRES_DB:-gradeops}
+    ports:
+      - "5432:5432"
+    volumes:
+      - gradeops_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-gradeops} -d ${POSTGRES_DB:-gradeops}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build: ./backend
+    container_name: gradeops-backend
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      POSTGRES_HOST: db
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+      - ./gradeops:/app/gradeops:ro
+      - gradeops_files:/data
+    command: >
+      sh -c "alembic upgrade head &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+
+volumes:
+  gradeops_pgdata:
+  gradeops_files:

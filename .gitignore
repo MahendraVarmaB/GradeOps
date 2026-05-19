@@ -1,0 +1,91 @@
+# =========================================================================
+# GradeOps - Global Git Ignore
+# =========================================================================
+
+# --- Sensitive Data / Credentials (CRITICAL) ---
+.env
+.env.local
+.env.*.local
+.env.development.local
+.env.test.local
+.env.production.local
+*.pem
+*.key
+google_storage.json
+**/*.json.key
+secrets/
+credentials/
+*.p12
+
+# --- Python Virtual Environments ---
+.venv/
+venv/
+ENV/
+env/
+pyvenv.cfg
+.python-version
+pip-log.txt
+pip-delete-this-directory.txt
+
+# --- Python Cache / Compiled files ---
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.tox/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+*.pyo
+*.pyd
+
+# --- Node.js / Frontend ---
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.pnpm-debug.log*
+
+# --- Frontend Build & Cache ---
+dist/
+tmp/
+.temp/
+.cache/
+.parcel-cache/
+.next/
+.nuxt/
+out/
+.expo/
+.vuepress/dist
+.docusaurus/
+*.tsbuildinfo
+
+# --- IDEs / Editors ---
+.vscode/
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+*~
+.claude/
+.cursorrules
+
+# --- OS / System Files ---
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.DocumentRevisions-V100
+.Spotlight-V100
+.Trashes
