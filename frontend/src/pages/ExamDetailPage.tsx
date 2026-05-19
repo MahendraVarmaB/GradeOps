@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useState, type ChangeEvent } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { AxiosError } from "axios";
 import {
+  clearExamGrades,
   clearExamPdfs,
+  deleteExam,
   getExam,
   getExamGrades,
   listExamPdfs,
+  listPlagiarism,
   triggerGrading,
   uploadExamPdfs,
   type ExamDetail,
   type ExamPdf,
   type GradeSummary,
+  type PlagiarismPair,
   type UploadSummary,
 } from "@/api/client";
 import { useAuth } from "@/auth/AuthContext";
@@ -24,6 +28,7 @@ function formatBytes(n: number): string {
 
 export function ExamDetailPage() {
   const { examId } = useParams<{ examId: string }>();
+  const navigate = useNavigate();
   const { user } = useAuth();
   const isInstructor = user?.role === "INSTRUCTOR";
 
@@ -40,25 +45,74 @@ export function ExamDetailPage() {
   const [grading, setGrading] = useState(false);
   const [gradeError, setGradeError] = useState<string | null>(null);
 
+  const [plagiarism, setPlagiarism] = useState<PlagiarismPair[]>([]);
+
   const [clearing, setClearing] = useState(false);
   const [clearError, setClearError] = useState<string | null>(null);
+
+  const [manageBusy, setManageBusy] = useState<"resetGrades" | "deleteExam" | null>(null);
+  const [manageError, setManageError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     if (!examId) return;
     try {
-      const [e, list, g] = await Promise.all([
+      const [e, list, g, p] = await Promise.all([
         getExam(examId),
         listExamPdfs(examId),
         getExamGrades(examId),
+        listPlagiarism(examId),
       ]);
       setExam(e);
       setPdfs(list);
       setGrades(g);
+      setPlagiarism(p);
     } catch (err) {
       const ax = err as AxiosError<{ detail?: string }>;
       setError(ax.response?.data?.detail ?? ax.message);
     }
   }, [examId]);
+
+  async function doResetGrades() {
+    if (!examId) return;
+    if (
+      !confirm(
+        "Delete every grading run for this exam? This removes all student grades, TA reviews, and plagiarism flags. PDFs are kept.",
+      )
+    )
+      return;
+    setManageBusy("resetGrades");
+    setManageError(null);
+    try {
+      await clearExamGrades(examId);
+      await refresh();
+      setGrades(null);
+    } catch (err) {
+      const ax = err as AxiosError<{ detail?: string }>;
+      setManageError(ax.response?.data?.detail ?? ax.message);
+    } finally {
+      setManageBusy(null);
+    }
+  }
+
+  async function doDeleteExam() {
+    if (!examId || !exam) return;
+    if (
+      !confirm(
+        `Delete exam "${exam.exam_id}"?\n\nRemoves the rubric, all PDFs, grading runs, reviews, and plagiarism flags. Cannot be undone.`,
+      )
+    )
+      return;
+    setManageBusy("deleteExam");
+    setManageError(null);
+    try {
+      await deleteExam(examId);
+      navigate("/exams", { replace: true });
+    } catch (err) {
+      const ax = err as AxiosError<{ detail?: string }>;
+      setManageError(ax.response?.data?.detail ?? ax.message);
+      setManageBusy(null);
+    }
+  }
 
   async function doClear() {
     if (!examId) return;
@@ -151,9 +205,10 @@ export function ExamDetailPage() {
       <section className="mt-6 rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
         <h2 className="text-base font-semibold text-ink">Upload student PDFs</h2>
         <p className="mt-1 text-sm text-ink-muted">
-          Filename convention: <code>{`{student_id}_{question_id}.pdf`}</code> (e.g.{" "}
-          <code>STU001_Q1.pdf</code>). Filenames that don't match are still stored but won't be
-          auto-routed to a student/question.
+          One PDF per student. Filename convention:{" "}
+          <code>{`{student_id}.pdf`}</code> — e.g. <code>STU001.pdf</code>.
+          Legacy per-question filenames like <code>STU001_Q1.pdf</code> are
+          still accepted.
         </p>
 
         <input
@@ -220,16 +275,27 @@ export function ExamDetailPage() {
                 : "Only the instructor can trigger grading. Results will appear below."}
             </p>
           </div>
-          {isInstructor && (
-            <button
-              type="button"
-              disabled={grading || !pdfs || pdfs.length === 0}
-              onClick={doGrade}
-              className="rounded-md bg-accent px-3 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {grading ? "Grading…" : grades ? "Re-grade" : "Grade now"}
-            </button>
-          )}
+          <div className="flex gap-2">
+            {grades && (
+              <button
+                type="button"
+                onClick={() => navigate(`/exams/${examId}/review`)}
+                className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-ink-soft shadow-sm transition hover:bg-slate-50"
+              >
+                Open review queue
+              </button>
+            )}
+            {isInstructor && (
+              <button
+                type="button"
+                disabled={grading || !pdfs || pdfs.length === 0}
+                onClick={doGrade}
+                className="rounded-md bg-accent px-3 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {grading ? "Grading…" : grades ? "Re-grade" : "Grade now"}
+              </button>
+            )}
+          </div>
         </div>
 
         {grading && (
@@ -244,6 +310,39 @@ export function ExamDetailPage() {
           </div>
         )}
       </section>
+
+      {plagiarism.length > 0 && (
+        <section className="mt-6">
+          <h2 className="text-base font-semibold text-ink">Suspicious similarity</h2>
+          <p className="mt-1 text-xs text-ink-muted">
+            Pairs flagged on the latest grading run with cosine similarity ≥ 0.65.
+          </p>
+          <div className="mt-3 overflow-hidden rounded-lg border border-amber-200 bg-amber-50/40 shadow-sm">
+            <table className="w-full text-sm">
+              <thead className="bg-amber-50 text-left text-xs uppercase tracking-wide text-amber-900">
+                <tr>
+                  <th className="px-4 py-2 font-medium">Question</th>
+                  <th className="px-4 py-2 font-medium">Student A</th>
+                  <th className="px-4 py-2 font-medium">Student B</th>
+                  <th className="px-4 py-2 font-medium">Score</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-amber-100">
+                {plagiarism.map((p) => (
+                  <tr key={p.id}>
+                    <td className="px-4 py-2 font-mono text-xs">{p.question_id}</td>
+                    <td className="px-4 py-2 font-mono text-xs">{p.student_a}</td>
+                    <td className="px-4 py-2 font-mono text-xs">{p.student_b}</td>
+                    <td className="px-4 py-2 font-mono text-xs font-semibold text-amber-900">
+                      {p.score.toFixed(2)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {grades && <GradesSection summary={grades} examIdentifier={exam?.exam_id ?? "export"} />}
 
@@ -299,6 +398,41 @@ export function ExamDetailPage() {
           </div>
         )}
       </section>
+
+      {isInstructor && exam && (
+        <section className="mt-10 rounded-lg border border-red-200 bg-red-50/40 p-6">
+          <h2 className="text-base font-semibold text-red-900">Manage exam</h2>
+          <p className="mt-1 text-sm text-red-800/80">
+            These actions are permanent. Use them when starting fresh or
+            removing an exam entirely.
+          </p>
+          {manageError && (
+            <div className="mt-3 rounded-md border border-red-300 bg-red-100 px-3 py-2 text-sm text-red-800">
+              {manageError}
+            </div>
+          )}
+          <div className="mt-4 flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={doResetGrades}
+              disabled={manageBusy !== null || !grades}
+              className="rounded-md border border-amber-400 bg-white px-3 py-2 text-sm font-medium text-amber-800 shadow-sm transition hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {manageBusy === "resetGrades"
+                ? "Resetting…"
+                : "Reset grading results"}
+            </button>
+            <button
+              type="button"
+              onClick={doDeleteExam}
+              disabled={manageBusy !== null}
+              className="rounded-md border border-red-400 bg-white px-3 py-2 text-sm font-medium text-red-800 shadow-sm transition hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {manageBusy === "deleteExam" ? "Deleting…" : "Delete this exam"}
+            </button>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

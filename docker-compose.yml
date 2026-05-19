@@ -25,6 +25,7 @@ services:
       - ./backend/.env
     environment:
       POSTGRES_HOST: db
+      GOOGLE_APPLICATION_CREDENTIALS: /secrets/google_storage.json
     depends_on:
       db:
         condition: service_healthy
@@ -33,10 +34,26 @@ services:
     volumes:
       - ./backend:/app
       - ./gradeops:/app/gradeops:ro
+      - ./google_storage.json:/secrets/google_storage.json:ro
       - gradeops_files:/data
     command: >
       sh -c "alembic upgrade head &&
              uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+
+  ml-worker:
+    build: ./ml-worker
+    container_name: gradeops-ml-worker
+    profiles: ["ml"]
+    restart: unless-stopped
+    ports:
+      - "8001:8001"
+    environment:
+      HF_HOME: /models
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8001/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
 
 volumes:
   gradeops_pgdata:

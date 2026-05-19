@@ -1,91 +1,49 @@
-# =========================================================================
-# GradeOps - Global Git Ignore
-# =========================================================================
-
-# --- Sensitive Data / Credentials (CRITICAL) ---
+# ───── Secrets (NEVER commit) ─────────────────────────────────────────
 .env
 .env.local
 .env.*.local
-.env.development.local
-.env.test.local
-.env.production.local
-*.pem
-*.key
+backend/.env
+backend/.env.local
+frontend/.env
+frontend/.env.local
+
+# GCP service-account JSON — must never be committed.
 google_storage.json
-**/*.json.key
-secrets/
-credentials/
-*.p12
+*-credentials.json
+service-account*.json
 
-# --- Python Virtual Environments ---
-.venv/
-venv/
-ENV/
-env/
-pyvenv.cfg
-.python-version
-pip-log.txt
-pip-delete-this-directory.txt
-
-# --- Python Cache / Compiled files ---
+# ───── Python ─────────────────────────────────────────────────────────
 __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
-.tox/
-.coverage
-.coverage.*
-.cache
-nosetests.xml
-coverage.xml
-*.cover
-*.pyo
-*.pyd
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+.eggs/
+*.egg-info/
+build/
+dist/
 
-# --- Node.js / Frontend ---
+# ───── Node / Vite / React ────────────────────────────────────────────
 node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/dist-ssr/
+*.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
-.pnpm-debug.log*
 
-# --- Frontend Build & Cache ---
-dist/
-tmp/
-.temp/
-.cache/
-.parcel-cache/
-.next/
-.nuxt/
-out/
-.expo/
-.vuepress/dist
-.docusaurus/
-*.tsbuildinfo
-
-# --- IDEs / Editors ---
-.vscode/
-.idea/
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
-*.sw?
-*~
-.claude/
-.cursorrules
-
-# --- OS / System Files ---
-Thumbs.db
-Thumbs.db:encryptable
-ehthumbs.db
-Desktop.ini
-$RECYCLE.BIN/
+# ───── Editor / OS / tooling ──────────────────────────────────────────
 .DS_Store
-.AppleDouble
-.LSOverride
-._*
-.DocumentRevisions-V100
-.Spotlight-V100
-.Trashes
+.idea/
+.vscode/
+.claude/
+
+# ───── Project-local data ─────────────────────────────────────────────
+# Generated sample PDFs (regenerate with: python samples/generate_sample_pdfs.py)
+samples/pdfs/
+*.tmp

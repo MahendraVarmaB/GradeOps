@@ -94,7 +94,7 @@ export function GradesSection({
         <Metric label="Students" value={String(total_students)} />
         <Metric
           label="Total score"
-          value={`${total_score.toFixed(1)} / ${max_possible.toFixed(0)}`}
+          value={`${total_score.toFixed(0)} / ${max_possible.toFixed(0)}`}
           sub={`${pct.toFixed(0)}%`}
         />
         <Metric label="Verified" value={String(verified)} tone="emerald" />
@@ -184,7 +184,7 @@ function StudentCard({ grade }: { grade: StudentGradeRow }) {
         <div className="flex items-center gap-3">
           <span className="font-mono text-sm font-semibold text-ink">{student_id}</span>
           <span className="text-sm text-ink-soft">
-            {total_score.toFixed(1)} / {max_possible.toFixed(0)} ({pct.toFixed(0)}%)
+            {total_score.toFixed(0)} / {max_possible.toFixed(0)} ({pct.toFixed(0)}%)
           </span>
         </div>
         <div className="flex items-center gap-2">
@@ -201,7 +201,7 @@ function StudentCard({ grade }: { grade: StudentGradeRow }) {
             <div key={q.question_id} className="mb-4 last:mb-0">
               <div className="flex items-center justify-between">
                 <p className="text-sm font-semibold text-ink">
-                  {q.question_id} — {q.total_marks.toFixed(1)} / {q.max_marks.toFixed(0)}
+                  {q.question_id} — {q.total_marks.toFixed(0)} / {q.max_marks.toFixed(0)}
                 </p>
                 <div className="flex items-center gap-2">
                   {q.verified && (
@@ -220,7 +220,7 @@ function StudentCard({ grade }: { grade: StudentGradeRow }) {
                   <li key={c.criterion_id} className="flex gap-2">
                     <span className="font-mono text-xs text-ink-muted">{c.criterion_id}</span>
                     <span className="font-mono text-xs text-ink-soft">
-                      {c.marks_awarded.toFixed(1)}
+                      {c.marks_awarded.toFixed(0)}
                     </span>
                     <span className="text-ink-soft">— {c.justification}</span>
                   </li>
@@ -234,7 +234,7 @@ function StudentCard({ grade }: { grade: StudentGradeRow }) {
                       .filter((d) => d.applied)
                       .map((d, i) => (
                         <li key={i}>
-                          {d.condition}: <span className="font-mono">{d.penalty.toFixed(1)}</span>
+                          {d.condition}: <span className="font-mono">{d.penalty.toFixed(0)}</span>
                         </li>
                       ))}
                   </ul>

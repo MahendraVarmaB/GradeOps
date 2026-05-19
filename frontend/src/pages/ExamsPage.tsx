@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { listExams, type ExamSummary } from "@/api/client";
+import { deleteExam, listExams, type ExamSummary } from "@/api/client";
 import { useAuth } from "@/auth/AuthContext";
 import { AxiosError } from "axios";
 
@@ -8,6 +8,7 @@ export function ExamsPage() {
   const { user, signOut } = useAuth();
   const [exams, setExams] = useState<ExamSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   useEffect(() => {
     listExams()
@@ -16,6 +17,26 @@ export function ExamsPage() {
         setError(e.response?.data?.detail ?? e.message);
       });
   }, []);
+
+  async function onDelete(exam: ExamSummary) {
+    if (
+      !confirm(
+        `Delete exam "${exam.exam_id}"?\n\nThis will also remove its PDFs, grading runs, reviews, and plagiarism flags. This cannot be undone.`,
+      )
+    )
+      return;
+    setDeletingId(exam.id);
+    setError(null);
+    try {
+      await deleteExam(exam.id);
+      setExams((prev) => (prev ? prev.filter((e) => e.id !== exam.id) : prev));
+    } catch (e) {
+      const ax = e as AxiosError<{ detail?: string }>;
+      setError(ax.response?.data?.detail ?? ax.message);
+    } finally {
+      setDeletingId(null);
+    }
+  }
 
   if (!user) return null;
   const isInstructor = user.role === "INSTRUCTOR";
@@ -84,6 +105,7 @@ export function ExamsPage() {
                   <th className="px-4 py-3 font-medium">Title</th>
                   <th className="px-4 py-3 font-medium">PDFs</th>
                   <th className="px-4 py-3 font-medium">Created</th>
+                  {isInstructor && <th className="px-4 py-3 font-medium text-right">Actions</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -100,6 +122,18 @@ export function ExamsPage() {
                     <td className="px-4 py-3 text-ink-muted">
                       {new Date(e.created_at).toLocaleString()}
                     </td>
+                    {isInstructor && (
+                      <td className="px-4 py-3 text-right">
+                        <button
+                          type="button"
+                          disabled={deletingId === e.id}
+                          onClick={() => onDelete(e)}
+                          className="rounded-md border border-red-300 bg-white px-2 py-1 text-xs font-medium text-red-700 transition hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          {deletingId === e.id ? "Deleting…" : "Delete"}
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
